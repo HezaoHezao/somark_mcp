@@ -6,42 +6,53 @@ A [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server for **
 
 ## Quick Start
 
-**1. Get your API Key**
-   - Mainland China (中国大陆): [somark.cn/workbench/apikey](https://somark.cn/workbench/apikey)
-   - Outside mainland China (including Taiwan, China; Hong Kong, China; Macau, China): [somark.ai/workbench/apikey](https://somark.ai/workbench/apikey)
-   - Purchase an API plan:
-     - Mainland China: [somark.cn/workbench/purchase](https://somark.cn/workbench/purchase)
-     - Global: [somark.ai/studio/purchase](https://somark.ai/studio/purchase)
-
-**2. Add the following to your MCP client configuration** (Claude Desktop, VS Code, Cursor, etc.):
+**1. Add the following to your MCP client configuration** (Claude Desktop, VS Code, Cursor, etc.):
 
 ```json
 {
     "mcpServers": {
         "somark": {
             "command": "npx",
-            "args": ["-y", "somark-mcp"],
-            "env": {
-                "SOMARK_API_KEY": "your-api-key-here",
-                "SOMARK_API_BASE_URL": "https://somark.cn/api/v1"
-            }
+            "args": ["-y", "somark-mcp"]
         }
     }
 }
 ```
 
-**3. Done!** Ask your AI assistant to parse any PDF or image file.
+**2. Log in.** Ask your AI assistant to log in to SoMark, or just ask it to parse a file. It opens the authorization page in your browser and shows you a code. Check that the page shows the same code, choose a project and approve.
+
+**3. Done!** Ask your AI assistant to parse any PDF or image file. One login lasts up to 30 days.
+
+Buy an API plan: [somark.cn/workbench/purchase](https://somark.cn/workbench/purchase) (mainland China) or [somark.ai/studio/purchase](https://somark.ai/studio/purchase) (global).
+
+## Login and Credentials
+
+- Your session is stored in the system credential store (Windows Credential Manager, macOS Keychain, Linux Secret Service). It is never written to a file, a log or the chat.
+- The session is only sent to the SoMark address you logged in to.
+- The site follows `SOMARK_API_BASE_URL` when it is set, otherwise the machine's language (Chinese: somark.cn; otherwise somark.ai). Ask your assistant to log in to the other one to override it.
+- Your assistant should never ask you to paste a key or a token into the chat.
+
+**Using an API key instead.** On a machine without a credential store (a container, for example), set `SOMARK_API_KEY` in the MCP client configuration. Get a key at [somark.cn/workbench/apikey](https://somark.cn/workbench/apikey) (mainland China) or [somark.ai/workbench/apikey](https://somark.ai/workbench/apikey) (outside mainland China, including Taiwan, China; Hong Kong, China; Macau, China).
+
+```json
+"env": {
+    "SOMARK_API_KEY": "your-api-key-here",
+    "SOMARK_API_BASE_URL": "https://somark.cn/api/v1"
+}
+```
+
+When both a login and an API key are present, the one configured later is used. `auth_status` tells you which.
 
 ## API Base URL Configuration
 
-Set the `SOMARK_API_BASE_URL` environment variable to choose the server region:
+You only need this with an API key, or to pin the region: a login already knows its own address. Set the `SOMARK_API_BASE_URL` environment variable to choose the server region:
 
 | Region                                                            | `SOMARK_API_BASE_URL`                |
 | ----------------------------------------------------------------- | ------------------------------------ |
-| Mainland China (default)                                          | `https://somark.cn/api/v1`           |
+| Mainland China (default with an API key)                          | `https://somark.cn/api/v1`           |
 | Outside mainland China (including Taiwan, China; Hong Kong, China; Macau, China) | `https://somark.ai/api/v1`           |
 
-The server automatically derives the web, docs, and purchase URLs from `SOMARK_API_BASE_URL`:
+Related addresses for each region:
 
 | Domain        | API Base               | Web                      | Docs                         | Purchase                                    |
 | ------------- | ---------------------- | ------------------------ | ---------------------------- | ------------------------------------------- |
@@ -50,17 +61,43 @@ The server automatically derives the web, docs, and purchase URLs from `SOMARK_A
 
 ## Available Tools
 
+### `login`
+
+Log in through the browser. Returns the link and the verification code right away; the login completes in the background once you approve.
+
+| Parameter      | Type             | Required | Default           | Description                                                         |
+| -------------- | ---------------- | -------- | ----------------- | ------------------------------------------------------------------- |
+| `region`       | `"cn" \| "ai"`   | No       | See above         | SoMark site: `cn` (somark.cn) or `ai` (somark.ai)                   |
+| `open_browser` | boolean          | No       | `true`            | Open the page in the browser of the machine this server runs on     |
+| `device_label` | string           | No       | The machine's name | Name shown in your SoMark authorization list                        |
+
+### `auth_status`
+
+Report which credential will be used: a login, an API key, or none.
+
+| Parameter      | Type   | Required | Default | Description                                              |
+| -------------- | ------ | -------- | ------- | -------------------------------------------------------- |
+| `wait_seconds` | number | No       | `0`     | How long to wait for a pending login to complete (max 45) |
+
+### `logout`
+
+Revoke the login of this machine and delete it from the system credential store.
+
 ### `check_api_key`
 
-Check whether the SoMark API key is configured and ready to use.
+Earlier name of `auth_status`, kept for compatibility.
+
+### `get_usage`
+
+Remaining pages of the account and pages used per project. Optional: `project_id`, `start_date`, `end_date` (YYYY-MM-DD); these filter used pages only.
 
 ### `set_api_key`
 
-Set or update the SoMark API key at runtime (useful when the environment variable is not set).
+Use an API key until the server restarts. Prefer `login`, or `SOMARK_API_KEY` in the client configuration: a key given to this tool passes through the chat.
 
-| Parameter | Type   | Required | Description                                                                  |
-| --------- | ------ | -------- | ---------------------------------------------------------------------------- |
-| `api_key` | string | Yes      | Your SoMark API key from [somark.cn](https://somark.cn/workbench/apikey) (mainland China) or [somark.ai](https://somark.ai/workbench/apikey) (outside mainland China, including Taiwan, China; Hong Kong, China; Macau, China) |
+| Parameter | Type   | Required | Description         |
+| --------- | ------ | -------- | ------------------- |
+| `api_key` | string | Yes      | Your SoMark API key |
 
 ### `extract_document`
 
@@ -137,7 +174,8 @@ pnpm exec tsc --noEmit  # Type check
 ### Testing
 
 ```bash
-pnpm test             # Full MCP server test
+pnpm test:auth        # Login and credential tests (offline)
+pnpm test             # Full MCP server test (needs SOMARK_API_KEY)
 pnpm test:api         # API connection test
 ```
 
@@ -145,8 +183,9 @@ pnpm test:api         # API connection test
 
 | Problem                  | Solution                                                                                                            |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------- |
-| "API key not configured" | Add `SOMARK_API_KEY` to your MCP client config, or use the `set_api_key` tool                                       |
-| Connection issues        | Check that your API key is valid and [somark.cn](https://somark.cn) / [somark.ai](https://somark.ai) (depending on region) is accessible. Set `SOMARK_API_BASE_URL=https://somark.ai/api/v1` for outside mainland China (including Taiwan, China; Hong Kong, China; Macau, China). |
+| "Not logged in to SoMark" | Ask your assistant to log in, or add `SOMARK_API_KEY` to your MCP client config                                    |
+| "The system credential store is unavailable" | Use `SOMARK_API_KEY` instead. Logins are never stored in plain files                             |
+| Connection issues        | Check that [somark.cn](https://somark.cn) / [somark.ai](https://somark.ai) (depending on region) is accessible. Set `SOMARK_API_BASE_URL=https://somark.ai/api/v1` for outside mainland China (including Taiwan, China; Hong Kong, China; Macau, China). |
 | Unsupported file format  | Supports PDF, PNG, JPG, JPEG, BMP, TIFF, JP2, DIB, PPM, PGM, PBM, GIF, HEIC, HEIF, WebP, XPM, TGA, DDS, XBM formats |
 
 ## License

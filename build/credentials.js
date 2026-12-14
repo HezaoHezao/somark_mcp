@@ -1,0 +1,69 @@
+import { chooseCredential } from './auth/credential-choice.js';
+import { SessionManager } from './auth/session-manager.js';
+import { nowSeconds } from './auth/session.js';
+import { sameOrigin, SITE_API_BASE_URLS } from './auth/sites.js';
+export const APP = {
+    service: 'somark-mcp',
+    clientId: process.env.SOMARK_CLIENT_ID?.trim() || 'somark-mcp',
+    displayName: { zh: 'SoMark MCP', en: 'SoMark MCP' },
+    loginAgain: { zh: '请重新调用 login 工具登录', en: 'Call the login tool to log in again.' },
+    useApiKey: {
+        zh: '请在 MCP 客户端配置里设置 SOMARK_API_KEY',
+        en: 'Set SOMARK_API_KEY in the MCP client configuration instead.',
+    },
+};
+export const sessions = new SessionManager(APP);
+/**
+ * SOMARK_API_BASE_URL, validated, or undefined when it is not set.
+ * - Mainland China: https://somark.cn/api/v1
+ * - Outside mainland China: https://somark.ai/api/v1
+ */
+export function configuredBaseUrl() {
+    const raw = (process.env.SOMARK_API_BASE_URL || '').trim();
+    if (!raw) {
+        return undefined;
+    }
+    // Normalize: remove trailing slash
+    const normalized = raw.replace(/\/+$/, '');
+    let url;
+    try {
+        url = new URL(normalized);
+    }
+    catch {
+        throw new Error(`Invalid SOMARK_API_BASE_URL: "${raw}". Must be a valid HTTP/HTTPS URL (e.g., https://somark.cn/api/v1)`);
+    }
+    if (!['http:', 'https:'].includes(url.protocol)) {
+        throw new Error(`SOMARK_API_BASE_URL must use http or https protocol, got: ${url.protocol}`);
+    }
+    return normalized;
+}
+// Set through the set_api_key tool. Gone when this process exits.
+let memoryKey;
+export function setApiKey(value) {
+    memoryKey = { value, source: 'memory', at: nowSeconds() };
+}
+export function configuredApiKey() {
+    if (memoryKey) {
+        return memoryKey;
+    }
+    const value = process.env.SOMARK_API_KEY?.trim();
+    return value ? { value, source: 'env', at: sessions.state.seenAt('env', value, nowSeconds()) } : undefined;
+}
+export async function gatherCredentials() {
+    const key = configuredApiKey();
+    const session = await sessions.load();
+    const chosen = chooseCredential(session, key);
+    const target = configuredBaseUrl();
+    if (chosen.use !== 'session' || !session || !target || sameOrigin(target, session.baseUrl)) {
+        return chosen;
+    }
+    return { ...chosen, use: key ? 'api_key' : 'none', blockedBy: target };
+}
+export function apiBaseUrl({ use, session }) {
+    const configured = configuredBaseUrl();
+    if (configured) {
+        return configured;
+    }
+    return use === 'session' && session ? session.baseUrl : SITE_API_BASE_URLS.cn;
+}
+//# sourceMappingURL=credentials.js.map

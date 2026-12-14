@@ -12,11 +12,11 @@ SoMark MCP Server 是一个基于 Model Context Protocol (MCP) 的服务器，�
 
 ### 接口信息
 
-- **API Base URL**: Configured via `SOMARK_API_BASE_URL` env var
-  - Mainland China (default): `https://somark.cn/api/v1`
-  - Outside mainland China (including Taiwan, China; Hong Kong, China; Macau, China): `https://somark.ai/api/v1`
+- **API Base URL**: 登录会话自带地址；也可用 `SOMARK_API_BASE_URL` 固定
+  - 中国大陆（使用 API Key 时的默认值）: `https://somark.cn/api/v1`
+  - 中国大陆以外（含中国台湾、中国香港、中国澳门）: `https://somark.ai/api/v1`
 - **使用的接口**: `/parse/sync` - 同步文档解析接口
-- **认证方式**: `multipart/form-data` 请求体中的 `api_key` 字段
+- **认证方式**: 登录会话用 `Authorization: Bearer`，API Key 用 `multipart/form-data` 请求体中的 `api_key` 字段。一次请求只带其中一种
 
 ### 接口功能
 
@@ -36,9 +36,26 @@ SoMark MCP Server 是一个基于 Model Context Protocol (MCP) 的服务器，�
     - 通过 npx 安装和使用
     - 支持全局安装
 
-3. **API Key 配置**:
-    - 环境变量: `SOMARK_API_KEY`
-    - 如果用户未配置，提示访问 https://somark.cn（中国大陆）或 https://somark.ai（中国大陆以外，含中国台湾、中国香港、中国澳门）获取 API Key
+3. **凭证**:
+    - 默认走浏览器授权：`login` 工具返回链接和验证码，后台轮询，用户同意后会话存入系统凭据库
+    - 也支持环境变量 `SOMARK_API_KEY`
+    - 登录和 API Key 同时存在时，用配置时间更晚的那一种
+
+## 授权的安全边界
+
+`src/auth/` 与 `somark-js/src/auth/` 保持逐字节一致，改动时两边都要改（`pnpm test:auth` 会比对）。它只能依赖 Node 内置模块和 `@napi-rs/keyring`，不能写 stdout：stdout 是 MCP 协议通道。
+
+- 令牌明文只进系统凭据库。禁止写入文件、环境变量、日志、工具返回值和进程参数。凭据库不可用时 `login` 失败并提示改用 `SOMARK_API_KEY`，不降级成明文
+- `device_code` 只留在进程内存里
+- 一次请求只带一种凭证，不同时放 `api_key` 和 `Authorization`
+- Bearer 令牌只发往登录时后端返回的地址，不跟随重定向
+- 授权页的主机必须等于本次授权域且为 https。`SOMARK_AUTH_ORIGIN` 只允许 https，或回环上的 http
+- 后端 `/api/v2/integration_auth/requests` 只接受 `client_id`、`authorization_mode`、`device_label`、`device_id` 四个字段，多一个字段返回 400。还没升级的后端不认 `device_id`，返回 400 时去掉它重发一次
+- `device_id` 是首次登录时生成的随机编号，存在 `~/.somark/somark-mcp.json`，不含机器信息。后端据此认出同一台设备重新登录，原地覆盖原有授权，`session_id` 不变；这种情况下不再撤销旧会话
+- `set_api_key` 先撤销本机的浏览器登录，再设置 Key
+- 不要引导用户把 Key 或令牌粘贴到对话里
+
+应用编号默认是 `somark-mcp`，需要在后端登记后才能授权；可用 `SOMARK_CLIENT_ID` 覆盖。
 
 ## 参考文档
 
@@ -54,6 +71,18 @@ SoMark MCP Server 是一个基于 Model Context Protocol (MCP) 的服务器，�
   - 全球: https://somark.ai/studio/purchase
 
 ## 工具说明
+
+### login / auth_status / logout
+
+浏览器登录、查询状态、退出登录。工具调用不能一直等用户操作，所以 `login` 立即返回，`auth_status` 用 `wait_seconds` 等待结果。
+
+### get_usage
+
+调用 `/usage`，返回账户剩余页数和各项目已用页数。结果包含账户下所有项目名称，只在用户询问时调用。
+
+### set_api_key / check_api_key
+
+`set_api_key` 在进程内存里设置 API Key，只在用户主动要求时使用。`check_api_key` 是 `auth_status` 的旧名称。
 
 ### extract_document
 
@@ -104,7 +133,8 @@ SoMark MCP Server 是一个基于 Model Context Protocol (MCP) 的服务器，�
 3. 错误处理要清晰，包括：
     - 文件不存在
     - 文件格式不支持
-    - API 密钥未配置
+    - 未登录且没有 API Key
+    - 登录会话失效
     - API 请求失败
 
 ## 未来扩展
