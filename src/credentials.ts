@@ -4,6 +4,7 @@ import { chooseCredential, type ApiKey, type Credentials } from './auth/credenti
 import { SessionManager } from './auth/session-manager.js'
 import { nowSeconds } from './auth/session.js'
 import { sameOrigin, SITE_API_BASE_URLS } from './auth/sites.js'
+import { route, type Route } from './tiers.js'
 
 export const APP: AuthApp = {
     service: 'somark-mcp',
@@ -71,6 +72,16 @@ export async function gatherCredentials(): Promise<ServerCredentials> {
         return chosen
     }
     return { ...chosen, use: key ? 'api_key' : 'none', blockedBy: target }
+}
+
+/** The tier of the next request: the official API, the free tier or a private deployment. */
+export async function currentRoute(): Promise<Route> {
+    const configured = configuredBaseUrl()
+    return route({
+        configuredBaseUrl: configured,
+        // Only an address outside SoMark needs the session: it may be the one the login is for.
+        session: configured ? await sessions.load() : undefined,
+    })
 }
 
 export function apiBaseUrl({ use, session }: Credentials): string {

@@ -1,6 +1,12 @@
 /** Preload for the server under test: keeps it off the real credential store and out of the real browser. */
 import { register } from 'module'
 
+// FAKE_OXR stands in for the free tier, whose address is fixed in the server.
+if (process.env.FAKE_OXR) {
+    const realFetch = globalThis.fetch
+    globalThis.fetch = (input, init) => realFetch(String(input).replace('https://free-oxr.somark.cn', process.env.FAKE_OXR), init)
+}
+
 register(
     'data:text/javascript,' +
         encodeURIComponent(`

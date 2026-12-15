@@ -2,6 +2,7 @@ import { chooseCredential } from './auth/credential-choice.js';
 import { SessionManager } from './auth/session-manager.js';
 import { nowSeconds } from './auth/session.js';
 import { sameOrigin, SITE_API_BASE_URLS } from './auth/sites.js';
+import { route } from './tiers.js';
 export const APP = {
     service: 'somark-mcp',
     clientId: process.env.SOMARK_CLIENT_ID?.trim() || 'somark-mcp',
@@ -58,6 +59,15 @@ export async function gatherCredentials() {
         return chosen;
     }
     return { ...chosen, use: key ? 'api_key' : 'none', blockedBy: target };
+}
+/** The tier of the next request: the official API, the free tier or a private deployment. */
+export async function currentRoute() {
+    const configured = configuredBaseUrl();
+    return route({
+        configuredBaseUrl: configured,
+        // Only an address outside SoMark needs the session: it may be the one the login is for.
+        session: configured ? await sessions.load() : undefined,
+    });
 }
 export function apiBaseUrl({ use, session }) {
     const configured = configuredBaseUrl();

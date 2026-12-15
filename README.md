@@ -59,6 +59,28 @@ Related addresses for each region:
 | `somark.cn`   | `https://somark.cn/api/v1` | `https://somark.cn`  | `https://docs.somark.cn`  | [somark.cn/workbench/purchase](https://somark.cn/workbench/purchase) |
 | `somark.ai`   | `https://somark.ai/api/v1` | `https://somark.ai`  | `https://docs.somark.ai`  | [somark.ai/studio/purchase](https://somark.ai/studio/purchase) |
 
+## Free Tier and Private Deployments
+
+Documents go to one of three tiers, as with `somark use` in the SoMark CLI:
+
+| `SOMARK_MODE`    | Where documents go                                   | Credential                                          |
+| ---------------- | ---------------------------------------------------- | --------------------------------------------------- |
+| `auto` (default) | The official SoMark API                              | The login or `SOMARK_API_KEY`                       |
+| `oxr`            | The free tier, `https://free-oxr.somark.cn/api/v1`   | None. Up to 10 MB and 20 pages per file; PDF, PNG, JPG, JPEG, BMP, TIF, TIFF and WebP only |
+| `private`        | Your private deployment, `SOMARK_PRIVATE_BASE_URL`   | `SOMARK_PRIVATE_API_KEY`, if the deployment needs one |
+
+```json
+"env": {
+    "SOMARK_MODE": "private",
+    "SOMARK_PRIVATE_BASE_URL": "https://your-host/api/v1",
+    "SOMARK_PRIVATE_API_KEY": "your-private-key"
+}
+```
+
+The login and `SOMARK_API_KEY` never go to the free tier or to a private deployment. `SOMARK_PRIVATE_API_KEY` goes only to `SOMARK_PRIVATE_BASE_URL`. You can also ask your assistant to switch tiers until the server restarts (the `use_mode` tool). Logging in switches back to `auto`, also until the server restarts; `SOMARK_MODE` applies again after that.
+
+Setups from before the tiers keep working: when `SOMARK_MODE` is not set, a `SOMARK_API_BASE_URL` outside SoMark still gets `SOMARK_API_KEY`.
+
 ## Available Tools
 
 ### `login`
@@ -98,6 +120,15 @@ Use an API key until the server restarts. Prefer `login`, or `SOMARK_API_KEY` in
 | Parameter | Type   | Required | Description         |
 | --------- | ------ | -------- | ------------------- |
 | `api_key` | string | Yes      | Your SoMark API key |
+
+### `use_mode`
+
+Choose the tier until the server restarts. The assistant calls it only when you ask to switch.
+
+| Parameter  | Type                             | Required | Description                                                                 |
+| ---------- | -------------------------------- | -------- | --------------------------------------------------------------------------- |
+| `mode`     | `"auto" \| "oxr" \| "private"`   | Yes      | The tier                                                                    |
+| `base_url` | string                           | No       | Only for `private`: the deployment's API address. Default `SOMARK_PRIVATE_BASE_URL` |
 
 ### `extract_document`
 

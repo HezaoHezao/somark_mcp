@@ -2,7 +2,8 @@
 import { randomUUID } from 'crypto'
 import { reasonHint, requestNotice, sessionBlockedNotice } from './auth/credential-choice.js'
 import { messageOf, reasonOf } from './auth/request.js'
-import { APP, apiBaseUrl, gatherCredentials, sessions } from './credentials.js'
+import type { Session } from './auth/session.js'
+import { APP, apiBaseUrl, currentRoute, gatherCredentials, sessions } from './credentials.js'
 
 export interface ParseResponse {
     code: number
@@ -69,6 +70,9 @@ function runningTaskId({ data }: ParseResponse): string | undefined {
 
 /** Remaining pages of the account, and the pages each project used. Filters apply to the latter only. */
 export async function fetchUsage(fields: Array<[string, string]>): Promise<Record<string, unknown>> {
+    if ((await currentRoute()).tier === 'oxr') {
+        throw new Error('The free tier (oxr) has no usage query.')
+    }
     const post = await openConnection()
     const response = await post('/usage', fields)
     return (response.data ?? {}) as Record<string, unknown>
@@ -76,8 +80,16 @@ export async function fetchUsage(fields: Array<[string, string]>): Promise<Recor
 
 type Post = (endpoint: string, fields: Array<[string, string]>, file?: File) => Promise<ParseResponse>
 
-/** Choose the credential once, so that submitting and polling use the same one. */
+/** Choose the tier and the credential once, so that submitting and polling use the same ones. */
 async function openConnection(): Promise<Post> {
+    const way = await currentRoute()
+    if (way.tier !== 'auto') {
+        if ('problem' in way) {
+            throw new Error(way.problem)
+        }
+        // The free tier takes no credential, and a private deployment only its own key.
+        return poster(way.baseUrl, undefined, way.tier === 'private' ? way.key : undefined)
+    }
     const credentials = await gatherCredentials()
     const { use, session, key, blockedBy } = credentials
     const notice = blockedBy && session ? sessionBlockedNotice(session, blockedBy) : requestNotice(APP, credentials)
@@ -90,19 +102,22 @@ async function openConnection(): Promise<Post> {
                 "Not logged in to SoMark. Call the 'login' tool, give the user the link and the code it returns, and try again once the user has approved it in the browser.",
         )
     }
-    const baseUrl = apiBaseUrl(credentials)
+    return poster(apiBaseUrl(credentials), use === 'session' ? session : undefined, use === 'api_key' ? key?.value : undefined)
+}
 
+/** Requests that carry the session's token, else the key, else no credential. */
+function poster(baseUrl: string, session: Session | undefined, key: string | undefined): Post {
     return async (endpoint, fields, file) => {
         const idempotencyKey = randomUUID()
         let recovered = false
         for (let attempt = 0; ; attempt++) {
-            const token = use === 'session' && session ? await sessions.accessToken(session) : undefined
+            const token = session ? await sessions.accessToken(session) : undefined
             const form = new FormData()
             if (file) {
                 form.append('file', file)
             }
-            if (!token) {
-                form.append('api_key', key?.value ?? '')
+            if (!token && key) {
+                form.append('api_key', key)
             }
             for (const [name, value] of fields) {
                 form.append(name, value)

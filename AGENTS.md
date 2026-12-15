@@ -41,6 +41,14 @@ SoMark MCP Server 是一个基于 Model Context Protocol (MCP) 的服务器，�
     - 也支持环境变量 `SOMARK_API_KEY`
     - 登录和 API Key 同时存在时，用配置时间更晚的那一种
 
+4. **三档**（`src/tiers.ts`，与 CLI 的 `somark use` 一致）:
+    - `auto`（默认）：官方 API，用登录或 `SOMARK_API_KEY`
+    - `oxr`：免费档 `https://free-oxr.somark.cn/api/v1`，不带任何凭证。单文件 10 MB、20 页，只收 8 种格式；PDF 页数数不出来时拒绝上传
+    - `private`：私有化部署，地址 `SOMARK_PRIVATE_BASE_URL`，Key 只从 `SOMARK_PRIVATE_API_KEY` 读
+    - 长期选择用环境变量 `SOMARK_MODE`；`use_mode` 工具只在内存里切换，重启失效。`login`、`set_api_key` 切回 `auto`
+    - 登录和 `SOMARK_API_KEY` 不发往免费档和私有化部署；`SOMARK_PRIVATE_API_KEY` 只发往私有档自己的地址
+    - 兼容旧配置：没设 `SOMARK_MODE` 也没调 `use_mode` 时，`SOMARK_API_BASE_URL` 指向 SoMark 以外的地址仍照旧带 `SOMARK_API_KEY`。选了档位之后不再带
+
 ## 授权的安全边界
 
 `src/auth/` 与 `somark-js/src/auth/` 保持逐字节一致，改动时两边都要改（`pnpm test:auth` 会比对）。它只能依赖 Node 内置模块和 `@napi-rs/keyring`，不能写 stdout：stdout 是 MCP 协议通道。
@@ -83,6 +91,10 @@ SoMark MCP Server 是一个基于 Model Context Protocol (MCP) 的服务器，�
 ### set_api_key / check_api_key
 
 `set_api_key` 在进程内存里设置 API Key，只在用户主动要求时使用。`check_api_key` 是 `auth_status` 的旧名称。
+
+### use_mode
+
+切换档位（`auto` / `oxr` / `private`），`base_url` 只用于 `private`。只在用户明确要求时调用：档位决定文件上传到哪里。免费档没有 `/usage`，`get_usage` 直接报错。
 
 ### extract_document
 

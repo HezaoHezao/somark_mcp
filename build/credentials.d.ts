@@ -2,6 +2,7 @@
 import type { AuthApp } from './auth/app.js';
 import { type ApiKey, type Credentials } from './auth/credential-choice.js';
 import { SessionManager } from './auth/session-manager.js';
+import { type Route } from './tiers.js';
 export declare const APP: AuthApp;
 export declare const sessions: SessionManager;
 /**
@@ -17,5 +18,7 @@ export interface ServerCredentials extends Credentials {
     blockedBy?: string;
 }
 export declare function gatherCredentials(): Promise<ServerCredentials>;
+/** The tier of the next request: the official API, the free tier or a private deployment. */
+export declare function currentRoute(): Promise<Route>;
 export declare function apiBaseUrl({ use, session }: Credentials): string;
 //# sourceMappingURL=credentials.d.ts.map

@@ -57,11 +57,16 @@ export function requestNotice(app: AuthApp, { use, session, key }: Credentials):
 export function loginNotice(app: AuthApp, session: Session, key: ApiKey): string {
   const masked = maskKey(key.value)
   return tr(
-    `本机还留着 API Key（${masked}），这次不会用它。之后的解析会计到「${app.displayName.zh}」，不会计到 API Key。\n` +
+    '已使用本次登录的应用授权。\n' +
+      `项目：${session.projectName}（${session.projectId}）\n` +
+      `本机还留着 API Key（${masked}），这次不会用它。之后的解析会计到「${app.displayName.zh}」，不会计到 API Key。\n` +
       '要改回 API Key，请重新配置它（修改环境变量 SOMARK_API_KEY，或写入配置文件）。配置时间更新后，Key 会重新优先。',
-    `An API key (${masked}) is still on this machine and will not be used.\n` +
+    'Using the application authorization from this login.\n' +
+      `Project: ${session.projectName} (${session.projectId})\n` +
+      `An API key (${masked}) is still on this machine and will not be used.\n` +
       `Usage will be attributed to "${app.displayName.en}", not to the API key.\n` +
-      'To switch back, configure the API key again (SOMARK_API_KEY or the config file). The newer configuration takes priority.',
+      'To switch back, configure the API key again (SOMARK_API_KEY or the config file).\n' +
+      'The newer configuration takes priority.',
   )
 }
 
@@ -93,14 +98,15 @@ export function statusLines({ use, session, key }: Credentials): string[] {
   const state = (active: boolean): string => (active ? tr('使用中', 'in use') : tr('未使用', 'unused'))
   if (session && key) {
     const name = use === 'session' ? tr('应用授权', 'application authorization') : 'API Key'
-    lines.push(tr(`当前请求会使用：${name}`, `Requests will use: ${name}`))
+    lines.push(tr(`当前请求会使用：${name}`, `This command will use: ${name}`))
   }
   if (session) {
     const at = stamp(session.configuredAt)
+    const when = at ? tr(`，配置于 ${at}`, `, configured at ${at}`) : ''
     lines.push(
       tr(
-        `应用授权：项目 ${session.projectName}（${session.projectId}），配置于 ${at}，${state(use === 'session')}`,
-        `Application authorization: project ${session.projectName} (${session.projectId}), configured at ${at}, ${state(use === 'session')}`,
+        `应用授权：项目 ${session.projectName}（${session.projectId}）${when}，${state(use === 'session')}`,
+        `Application authorization: project ${session.projectName} (${session.projectId})${when}, ${state(use === 'session')}`,
       ),
     )
   }
