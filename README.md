@@ -61,25 +61,22 @@ Related addresses for each region:
 
 ## Free Tier and Private Deployments
 
-Documents go to one of three tiers, as with `somark use` in the SoMark CLI:
+Documents go to one of three tiers, as with `somark use` in the SoMark CLI. There is one address and one key, `SOMARK_API_BASE_URL` and `SOMARK_API_KEY`, and the address decides the tier:
 
-| `SOMARK_MODE`    | Where documents go                                   | Credential                                          |
-| ---------------- | ---------------------------------------------------- | --------------------------------------------------- |
-| `auto` (default) | The official SoMark API                              | The login or `SOMARK_API_KEY`                       |
-| `oxr`            | The free tier, `https://free-oxr.somark.cn/api/v1`   | None. Up to 10 MB and 20 pages per file; PDF, PNG, JPG, JPEG, BMP, TIF, TIFF and WebP only |
-| `private`        | Your private deployment, `SOMARK_PRIVATE_BASE_URL`   | `SOMARK_PRIVATE_API_KEY`, if the deployment needs one |
+| `SOMARK_API_BASE_URL`                        | Where documents go          | Credential                                          |
+| -------------------------------------------- | --------------------------- | --------------------------------------------------- |
+| Not set, or an official SoMark address       | The official SoMark API     | The login or `SOMARK_API_KEY`                       |
+| `https://free-oxr.somark.cn/api/v1` (or `.ai`) | The free tier             | None. Up to 10 MB and 20 pages per file; PDF, PNG, JPG, JPEG, BMP, TIF, TIFF and WebP only |
+| Any other address                            | Your private deployment     | `SOMARK_API_KEY`, if the deployment needs one       |
 
 ```json
 "env": {
-    "SOMARK_MODE": "private",
-    "SOMARK_PRIVATE_BASE_URL": "https://your-host/api/v1",
-    "SOMARK_PRIVATE_API_KEY": "your-private-key"
+    "SOMARK_API_BASE_URL": "https://your-host/api/v1",
+    "SOMARK_API_KEY": "your-private-key"
 }
 ```
 
-The login and `SOMARK_API_KEY` never go to the free tier or to a private deployment. `SOMARK_PRIVATE_API_KEY` goes only to `SOMARK_PRIVATE_BASE_URL`. You can also ask your assistant to switch tiers until the server restarts (the `use_mode` tool). Logging in switches back to `auto`, also until the server restarts; `SOMARK_MODE` applies again after that.
-
-Setups from before the tiers keep working: when `SOMARK_MODE` is not set, a `SOMARK_API_BASE_URL` outside SoMark still gets `SOMARK_API_KEY`.
+`SOMARK_API_KEY` belongs to `SOMARK_API_BASE_URL` and goes only there: set next to a private deployment it never reaches the official API, and the login never goes to the free tier or a private deployment. You can also ask your assistant to switch tiers until the server restarts (the `use_mode` tool). A switch replaces the address and the key together: an address chosen there gets no key unless it is `SOMARK_API_BASE_URL`, and a key set with `set_api_key` is dropped by the next switch. Logging in switches back to the official API, also until the server restarts; logging out goes back to the client configuration. These are the same two variables as SoMark MCP 1.0, so earlier setups keep working.
 
 ## Available Tools
 
@@ -103,7 +100,7 @@ Report which credential will be used: a login, an API key, or none.
 
 ### `logout`
 
-Revoke the login of this machine and delete it from the system credential store.
+Revoke the login of this machine and delete it from the system credential store. A tier or key chosen while the server runs is dropped: the client configuration applies again.
 
 ### `check_api_key`
 
@@ -115,7 +112,7 @@ Remaining pages of the account and pages used per project. Optional: `project_id
 
 ### `set_api_key`
 
-Use an API key until the server restarts. Prefer `login`, or `SOMARK_API_KEY` in the client configuration: a key given to this tool passes through the chat.
+Use an API key until the server restarts, in place of the key in effect. With a private deployment in effect, the key goes to it, as in SoMark MCP 1.0; otherwise it is for the official API and replaces the browser login. Prefer `login`, or `SOMARK_API_KEY` in the client configuration: a key given to this tool passes through the chat.
 
 | Parameter | Type   | Required | Description         |
 | --------- | ------ | -------- | ------------------- |
@@ -128,7 +125,9 @@ Choose the tier until the server restarts. The assistant calls it only when you 
 | Parameter  | Type                             | Required | Description                                                                 |
 | ---------- | -------------------------------- | -------- | --------------------------------------------------------------------------- |
 | `mode`     | `"auto" \| "oxr" \| "private"`   | Yes      | The tier                                                                    |
-| `base_url` | string                           | No       | Only for `private`: the deployment's API address. Default `SOMARK_PRIVATE_BASE_URL` |
+| `base_url` | string                           | No       | Only for `private`: the deployment's API address. Default `SOMARK_API_BASE_URL` when it is a private deployment |
+
+`oxr` uses the free tier of your site: `free-oxr.somark.ai` when `SOMARK_API_BASE_URL`, the login or your language points to somark.ai, else `free-oxr.somark.cn`.
 
 ### `extract_document`
 

@@ -14,12 +14,13 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { fetchUsage, parseDocument } from './api.js';
 import { maskKey, sessionBlockedNotice, statusLines } from './auth/credential-choice.js';
-import { configuredApiKey, configuredBaseUrl, currentRoute, gatherCredentials, sessions, setApiKey } from './credentials.js';
+import { siteForUrl, defaultSite, isOfficialApiUrl } from './auth/sites.js';
+import { configuredBaseUrl, configuredPair, currentPair, currentRoute, gatherCredentials, heldEnvNames, holdEnv, officialApiKey, pairSource, sessions, switchToOfficial, useConfiguredPair, writePair, } from './credentials.js';
 import { beginLogin, cancelLogin, loginOutcome, runningLogin, waitForLogin } from './login.js';
-import { activeTier, chooseTier, configuredTier, OXR_LIMITS, oxrRefusal, privateBaseUrl, privateUrlProblem } from './tiers.js';
+import { OXR_BASE_URLS, OXR_LIMITS, oxrRefusal, privateUrlProblem, stripSlashes, tierOf } from './tiers.js';
 // Server configuration
 const SERVER_NAME = 'somark_mcp';
-const SERVER_VERSION = '1.0.1';
+const SERVER_VERSION = '1.1.0';
 // SoMark API configuration
 const MAX_SYNC_FILE_SIZE_BYTES = 200 * 1024 * 1024;
 /**
@@ -82,14 +83,19 @@ function loginSteps(pending) {
 }
 const TIER_SOURCES = {
     use_mode: 'chosen with use_mode until this server restarts',
-    SOMARK_MODE: 'set by SOMARK_MODE',
-    default: 'set by SOMARK_API_BASE_URL',
+    SOMARK_API_BASE_URL: 'set by SOMARK_API_BASE_URL',
 };
+/** SOMARK_API_KEY is set, but it belongs to SOMARK_API_BASE_URL and that is not where this request goes. */
+const KEY_HELD_BACK = 'SOMARK_API_KEY belongs to SOMARK_API_BASE_URL and is not sent to this address. ' +
+    'To use a key here, the user sets this address and its key as SOMARK_API_BASE_URL and SOMARK_API_KEY in the MCP client configuration.';
+function envKeySet() {
+    return Boolean(process.env.SOMARK_API_KEY?.trim());
+}
 /** What the server would use for the next request, and what to do when that is nothing. */
 async function describeStatus() {
     const way = await currentRoute();
     if (way.tier !== 'auto') {
-        const source = TIER_SOURCES[activeTier().source];
+        const source = TIER_SOURCES[pairSource()];
         if ('problem' in way) {
             return `✗ Not ready. ${way.problem}`;
         }
@@ -97,7 +103,8 @@ async function describeStatus() {
             return `✓ Ready: the free SoMark tier (oxr) at ${way.baseUrl}, ${source}. No login needed.\nLimits: ${OXR_LIMITS}.`;
         }
         const key = way.key ? `with the API key ${maskKey(way.key)}` : 'without an API key';
-        return `✓ Ready: the private deployment at ${way.baseUrl}, ${source}, ${key}.`;
+        const heldBack = !way.key && envKeySet() ? `\n${KEY_HELD_BACK}` : '';
+        return `✓ Ready: the private deployment at ${way.baseUrl}, ${source}, ${key}.${heldBack}`;
     }
     const credentials = await gatherCredentials();
     const { use, session, blockedBy } = credentials;
@@ -113,6 +120,9 @@ async function describeStatus() {
     }
     if (blockedBy && session) {
         lines.push(sessionBlockedNotice(session, blockedBy));
+    }
+    if (envKeySet() && !officialApiKey(session)) {
+        lines.push(KEY_HELD_BACK);
     }
     lines.push(...statusLines(credentials));
     const pending = runningLogin();
@@ -144,14 +154,16 @@ server.registerTool('login', {
 }, async ({ region, open_browser, device_label }) => {
     try {
         const { pending, isNew } = await beginLogin(region, device_label);
-        // A login is for the official API. Like `somark login`, it switches back to it.
-        chooseTier('auto');
+        // A login is for the official API. Like `somark login`, it switches back to it and drops any other address and key.
+        switchToOfficial(await sessions.load());
         let opened = false;
         if (isNew && open_browser !== false) {
             opened = await openInBrowser(pending.verificationUri);
         }
         const head = opened ? 'The authorization page was opened in the browser.' : 'Waiting for the user to open the authorization page.';
-        return textResult(`${head}\n\n${loginSteps(pending)}`);
+        const frozen = heldEnvNames();
+        const note = frozen.length ? `\nThe previous values of ${frozen.join(', ')} are now ignored. Change or unset them to use them again.` : '';
+        return textResult(`${head}\n\n${loginSteps(pending)}${note}`);
     }
     catch (error) {
         return errorResult(`Login failed: ${messageOfError(error)}`);
@@ -200,9 +212,18 @@ server.registerTool('logout', {
     if (!removed) {
         lines.push('The session could not be removed from the system credential store. This server will not use it again.');
     }
-    const key = configuredApiKey();
+    // Logging out drops the address and key written in this conversation. A switch's freeze stays, so the old environment values do not return.
+    if (pairSource() === 'use_mode') {
+        useConfiguredPair();
+        lines.push('The address and key chosen while this server runs were dropped.');
+    }
+    const frozen = heldEnvNames();
+    const key = configuredPair().key;
     if (key) {
-        lines.push(`An API key (${maskKey(key.value)}) is still configured and will be used by later requests.`);
+        lines.push(`SOMARK_API_KEY (${maskKey(key.value)}) is set in the MCP client configuration and will be used by later requests.`);
+    }
+    else if (frozen.length) {
+        lines.push(`The previous values of ${frozen.join(', ')} stay ignored. Change or unset them to use them again.`);
     }
     return textResult(lines.join('\n'));
 });
@@ -221,8 +242,9 @@ server.registerTool('check_api_key', {
  */
 server.registerTool('set_api_key', {
     title: 'Set SoMark API Key',
-    description: 'Use a SoMark API key instead of the browser login, until this server restarts. Only when the user, unprompted, provides a key and asks to use it. ' +
-        'It first revokes the browser login of this machine, so after a restart the user logs in again or sets SOMARK_API_KEY. ' +
+    description: 'Use a SoMark API key until this server restarts, in place of the key in effect. Only when the user, unprompted, provides a key and asks to use it. ' +
+        'With a private deployment in effect, the key goes to that deployment. Otherwise it is for the official API and replaces the browser login, ' +
+        'which it revokes first, so after a restart the user logs in again or sets SOMARK_API_KEY. ' +
         "Never ask for a key: use 'login'. For permanent use the user sets SOMARK_API_KEY in the MCP client configuration.",
     inputSchema: z.object({
         api_key: z.string().describe('The SoMark API key the user provided'),
@@ -232,11 +254,19 @@ server.registerTool('set_api_key', {
     if (!key) {
         return errorResult('Error setting API key: API key cannot be empty');
     }
+    // The key replaces the key in effect and keeps the address, as in SoMark MCP 1.0: next to a private
+    // deployment it goes there. Next to the free tier, which takes no key, it is for the official API.
+    const { baseUrl } = currentPair();
+    const session = await sessions.load();
+    const tier = tierOf(baseUrl, session);
+    if (tier === 'private') {
+        writePair(baseUrl, key);
+        return textResult(`✓ API key set for the private deployment at ${baseUrl} until this server restarts. extract_document will use it.`);
+    }
     // Switching to an API key ends the browser login first, so the workbench does not list an unused authorization.
     await cancelLogin();
     const { hadSession, revoked } = await sessions.logout();
-    setApiKey(key);
-    chooseTier('auto');
+    writePair(tier === 'auto' ? baseUrl : undefined, key);
     const lines = ['✓ API key set until this server restarts. extract_document will use it.'];
     if (hadSession) {
         lines.push(revoked
@@ -251,41 +281,69 @@ server.registerTool('set_api_key', {
  */
 server.registerTool('use_mode', {
     title: 'Choose the SoMark API',
-    description: "Choose where documents are sent, until this server restarts. 'auto': the official SoMark API with the login or SOMARK_API_KEY (the default). " +
+    description: "Choose where documents are sent, until this server restarts. 'api': the official SoMark API with the login or an API key (the default). " +
         `'oxr': the free tier, no login, ${OXR_LIMITS}. 'private': the user's private deployment. ` +
         'Only when the user explicitly asks to switch: the tier decides where their files are uploaded. ' +
-        'For a lasting choice the user sets SOMARK_MODE (and SOMARK_PRIVATE_BASE_URL, SOMARK_PRIVATE_API_KEY) in the MCP client configuration.',
+        'For a lasting choice the user sets SOMARK_API_BASE_URL (and SOMARK_API_KEY, if the address needs one) in the MCP client configuration. ' +
+        'A switch drops the login and the key. Values already in SOMARK_API_BASE_URL and SOMARK_API_KEY are ignored until the user changes them.',
     inputSchema: z.object({
-        mode: z.enum(['auto', 'oxr', 'private']).describe('The tier'),
+        mode: z.enum(['api', 'oxr', 'private']).describe('The tier. api is the official SoMark API'),
         base_url: z
             .string()
             .optional()
-            .describe('Only for private: the API address the user gives, such as https://their-host/api/v1. Omit to use SOMARK_PRIVATE_BASE_URL'),
+            .describe('Only for private: the API address the user gives, such as https://their-host/api/v1. Required. A previous address is not reused'),
     }),
 }, async ({ mode, base_url }) => {
+    const internal = mode === 'api' ? 'auto' : mode;
     const address = base_url?.trim();
     if (address && mode !== 'private') {
         return errorResult('base_url is only for the private tier.');
     }
-    if (mode === 'private') {
-        const target = address || privateBaseUrl();
-        if (!target) {
-            return errorResult('The private tier needs an address. Ask the user for it and pass it as base_url, or have them set SOMARK_PRIVATE_BASE_URL.');
+    const session = await sessions.load();
+    const configured = configuredBaseUrl();
+    const current = await currentRoute();
+    if (internal === current.tier && !(mode === 'private' && address && stripSlashes(address) !== ('baseUrl' in current ? current.baseUrl : undefined))) {
+        if (mode === 'api' && !session && !configuredPair().key) {
+            return errorResult("Not logged in to SoMark and no API key. Call the 'login' tool.");
         }
-        const problem = privateUrlProblem(target);
+        return textResult(`Already using ${mode}.\n\n${await describeStatus()}`);
+    }
+    // Switching tier or private address drops the login and the key. The old environment values stay frozen.
+    if (mode === 'private') {
+        const target = address ? stripSlashes(address) : undefined;
+        if (!target) {
+            return errorResult('The private tier needs an address. Ask the user for it and pass it as base_url. The previous address and key are not reused.');
+        }
+        const problem = privateUrlProblem(target) ??
+            (tierOf(target, session) === 'private' ? undefined : `${target} is the address of the official API, not a private deployment. Use api.`);
         if (problem) {
             return errorResult(problem);
         }
+        await cancelLogin();
+        holdEnv();
+        await sessions.logout();
+        writePair(target);
     }
-    if (mode === 'auto') {
-        // Like somark use auto: the official API needs the login or a key. Logging in switches to auto by itself.
-        const { session, key } = await gatherCredentials();
-        if (!session && !key) {
-            return errorResult("Not logged in to SoMark and no API key, so the tier stays as it is. Call the 'login' tool: logging in switches to auto.");
-        }
+    else if (mode === 'oxr') {
+        const official = configured && isOfficialApiUrl(configured) ? configured : undefined;
+        const site = official || session ? siteForUrl(official ?? session?.baseUrl) : defaultSite();
+        await cancelLogin();
+        holdEnv();
+        await sessions.logout();
+        writePair(OXR_BASE_URLS[site]);
     }
-    chooseTier(mode, address);
-    return textResult(`Switched to ${mode} until this server restarts.\n\n${await describeStatus()}`);
+    else {
+        await cancelLogin();
+        holdEnv();
+        await sessions.logout();
+        writePair();
+    }
+    const frozen = heldEnvNames();
+    const note = frozen.length
+        ? `\nThe previous values of ${frozen.join(', ')} are now ignored. Change or unset them to use them again.`
+        : '';
+    const follow = mode === 'api' ? "\nThe previous login was cleared. Call the 'login' tool." : mode === 'private' ? '\nNo API key was carried to this address. Call set_api_key if this deployment needs one.' : '';
+    return textResult(`Switched to ${mode} until this server restarts.${follow}${note}\n\n${await describeStatus()}`);
 });
 function isDate(value) {
     const date = new Date(`${value}T00:00:00Z`);
@@ -531,10 +589,9 @@ server.registerTool('extract_document', {
 // Main Entry Point
 // ============================================
 async function main() {
-    // Validate SOMARK_API_BASE_URL and SOMARK_MODE on startup (fail early if invalid)
+    // Validate SOMARK_API_BASE_URL on startup (fail early if invalid)
     try {
         configuredBaseUrl();
-        configuredTier();
     }
     catch (e) {
         const message = e instanceof Error ? e.message : String(e);

@@ -13,6 +13,8 @@ export interface State {
      * that this application logs in again on the same device, and then replaces the earlier authorization.
      */
     deviceId?: string;
+    /** Environment variable name -> hash of the value frozen by a tier or site switch. */
+    envHold?: Record<string, string>;
 }
 export declare function stateDir(): string;
 export declare class StateFile {

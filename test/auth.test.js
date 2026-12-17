@@ -296,22 +296,24 @@ test('a session is never sent to another host', async () => {
     const other = await startBackend()
     try {
         await (await connect()).login()
+        // Another host is a private deployment, as in SoMark MCP 1.0. It never gets the login.
         const { parse, call } = await connect({ SOMARK_API_BASE_URL: `${other.url}/api/v1` })
-        const result = await parse()
-        assert.equal(result.isError, true)
-        assert.match(result.text, /only sent to/)
-        assert.match((await call('auth_status')).text, /only sent to/)
-        assert.deepEqual(other.requests, [])
+        assert.match((await call('auth_status')).text, /private deployment at .* without an API key/)
+        await parse()
+        const [request] = other.parses()
+        assert.equal(request.bearer, undefined)
+        assert.equal(request.body.api_key, undefined)
     } finally {
         await new Promise((resolve) => other.server.close(resolve))
     }
 })
 
-test('login refuses a site that SOMARK_API_BASE_URL rules out', async () => {
-    const { call } = await connect({ SOMARK_AUTH_ORIGIN: '', SOMARK_API_BASE_URL: 'https://somark.cn/api/v1' })
+test('login to the other site freezes SOMARK_API_BASE_URL', async () => {
+    const { call } = await connect({ SOMARK_API_BASE_URL: 'https://somark.cn/api/v1' })
     const result = await call('login', { region: 'ai', open_browser: false })
-    assert.equal(result.isError, true)
-    assert.match(result.text, /SOMARK_API_BASE_URL is set to https:\/\/somark\.cn/)
+    assert.equal(result.isError, false)
+    assert.match(result.text, /SOMARK_API_BASE_URL/)
+    assert.match(result.text, /Code: ABCD-EFGH/)
 })
 
 test('login fails before the browser when there is no credential store', async () => {
@@ -403,10 +405,22 @@ function compressedPdf(pages) {
     ])
 }
 
+const OXR = 'https://free-oxr.somark.cn/api/v1'
+
+/** Another stand-in backend, on its own port: a private deployment, not the official API that SOMARK_AUTH_ORIGIN names. */
+async function withPrivateBackends(count, body) {
+    const others = await Promise.all(Array.from({ length: count }, () => startBackend()))
+    try {
+        await body(...others)
+    } finally {
+        await Promise.all(others.map((other) => new Promise((resolve) => other.server.close(resolve))))
+    }
+}
+
 test('the free tier sends no credential, even with a login and a key', async () => {
     await (await connect()).login()
-    const { parse, call } = await connect({ SOMARK_MODE: 'oxr', SOMARK_API_KEY: KEY, FAKE_OXR: backend.url })
-    assert.match((await call('auth_status')).text, /^✓ Ready: the free SoMark tier \(oxr\) at https:\/\/free-oxr\.somark\.cn\/api\/v1, set by SOMARK_MODE/)
+    const { parse, call } = await connect({ SOMARK_API_BASE_URL: OXR, SOMARK_API_KEY: KEY, FAKE_OXR: backend.url })
+    assert.match((await call('auth_status')).text, /^✓ Ready: the free SoMark tier \(oxr\) at https:\/\/free-oxr\.somark\.cn\/api\/v1, set by SOMARK_API_BASE_URL/)
     const result = await parse()
     assert.equal(result.isError, false, result.text)
     const [request] = backend.parses()
@@ -416,7 +430,7 @@ test('the free tier sends no credential, even with a login and a key', async () 
 })
 
 test('the free tier refuses files over its limits before uploading, and has no usage', async () => {
-    const { call } = await connect({ SOMARK_MODE: 'oxr', FAKE_OXR: backend.url })
+    const { call } = await connect({ SOMARK_API_BASE_URL: OXR, FAKE_OXR: backend.url })
     const big = path.join(home, 'big.png')
     fs.writeFileSync(big, Buffer.alloc(10 * 1024 * 1024 + 1))
     const long = path.join(home, 'long.pdf')
@@ -432,89 +446,151 @@ test('the free tier refuses files over its limits before uploading, and has no u
     assert.deepEqual(backend.requests, [])
 })
 
-test('a private deployment gets only its own key', async () => {
-    await (await connect()).login()
-    const { parse, call } = await connect({
-        SOMARK_MODE: 'private',
-        SOMARK_PRIVATE_BASE_URL: `${backend.url}/api/v1/`,
-        SOMARK_PRIVATE_API_KEY: PRIVATE_KEY,
-        SOMARK_API_KEY: KEY,
+test('a private deployment gets SOMARK_API_KEY, never the login', async () => {
+    await withPrivateBackends(1, async (own) => {
+        await (await connect()).login()
+        const { parse, call } = await connect({ SOMARK_API_BASE_URL: `${own.url}/api/v1/`, SOMARK_API_KEY: PRIVATE_KEY })
+        assert.match(
+            (await call('auth_status')).text,
+            /^✓ Ready: the private deployment at http:\/\/127\.0\.0\.1:\d+\/api\/v1, set by SOMARK_API_BASE_URL, with the API key pk-p\.\.\.6789\.$/,
+        )
+        const result = await parse()
+        assert.equal(result.isError, false, result.text)
+        const [request] = own.parses()
+        assert.equal(request.bearer, undefined)
+        assert.equal(request.body.api_key, PRIVATE_KEY)
     })
-    assert.match((await call('auth_status')).text, /^✓ Ready: the private deployment at http:\/\/127\.0\.0\.1:\d+\/api\/v1, set by SOMARK_MODE, with the API key pk-p\.\.\.6789/)
-    const result = await parse()
-    assert.equal(result.isError, false, result.text)
-    const [request] = backend.parses()
-    assert.equal(request.bearer, undefined)
-    assert.equal(request.body.api_key, PRIVATE_KEY)
 })
 
-test('the private tier without an address sends nothing', async () => {
-    const { parse, call } = await connect({ SOMARK_MODE: 'private', SOMARK_API_KEY: KEY })
-    assert.match((await call('auth_status')).text, /^✗ Not ready\. The private tier is chosen, but it has no address/)
-    assert.equal((await parse()).isError, true)
+test('use_mode to another address does not carry SOMARK_API_KEY', async () => {
+    await withPrivateBackends(2, async (own, elsewhere) => {
+        const { call, parse } = await connect({ SOMARK_API_BASE_URL: `${own.url}/api/v1`, SOMARK_API_KEY: PRIVATE_KEY })
+        const switched = await call('use_mode', { mode: 'private', base_url: `${elsewhere.url}/api/v1` })
+        assert.match(switched.text, /without an API key\.\nSOMARK_API_KEY belongs to SOMARK_API_BASE_URL and is not sent to this address/)
+        assert.equal((await parse()).isError, false)
+        assert.equal(elsewhere.parses()[0].body.api_key, undefined)
+
+        // Choosing the original address again does not bring the frozen key back.
+        assert.match((await call('use_mode', { mode: 'private', base_url: `${own.url}/api/v1/` })).text, /without an API key/)
+        await parse()
+        assert.equal(own.parses()[0].body.api_key, undefined)
+    })
+})
+
+test('the private tier needs an address', async () => {
+    const { call } = await connect({ SOMARK_API_KEY: KEY })
+    const refused = await call('use_mode', { mode: 'private' })
+    assert.equal(refused.isError, true)
+    assert.match(refused.text, /needs an address/)
     assert.deepEqual(backend.requests, [])
 })
 
 test('use_mode switches until a restart, and logging in switches back', async () => {
-    const { call, parse } = await connect({ SOMARK_API_KEY: KEY, FAKE_OXR: backend.url })
-    assert.match((await call('use_mode', { mode: 'oxr' })).text, /^Switched to oxr[\s\S]*chosen with use_mode/)
-    await parse()
-    assert.equal(backend.parses()[0].body.api_key, undefined)
+    await withPrivateBackends(1, async (own) => {
+        const { call, parse } = await connect({ SOMARK_API_KEY: KEY, FAKE_OXR: backend.url })
+        // The free tier of the site the user is on: SOMARK_LANG=en here, so somark.ai.
+        assert.match((await call('use_mode', { mode: 'oxr' })).text, /^Switched to oxr[\s\S]*at https:\/\/free-oxr\.somark\.ai\/api\/v1, chosen with use_mode/)
+        await parse()
+        assert.equal(backend.parses()[0].body.api_key, undefined)
 
-    for (const args of [
-        { mode: 'private' },
-        { mode: 'private', base_url: 'https://somark.cn/api/v1' },
-        { mode: 'oxr', base_url: `${backend.url}/api/v1` },
-    ]) {
-        assert.equal((await call('use_mode', args)).isError, true, JSON.stringify(args))
-    }
-    assert.match((await call('use_mode', { mode: 'private', base_url: `${backend.url}/api/v1` })).text, /private deployment at .* without an API key/)
-    await parse()
-    assert.equal(backend.parses()[1].body.api_key, undefined)
+        for (const args of [
+            { mode: 'private' },
+            { mode: 'private', base_url: 'https://somark.cn/api/v1' },
+            // The address the login is for (SOMARK_AUTH_ORIGIN here) is the official API, not a private deployment.
+            { mode: 'private', base_url: `${backend.url}/api/v1` },
+            { mode: 'oxr', base_url: `${own.url}/api/v1` },
+        ]) {
+            assert.equal((await call('use_mode', args)).isError, true, JSON.stringify(args))
+        }
+        // SOMARK_API_KEY belongs to the official API here: an address chosen in the chat does not get it.
+        assert.match((await call('use_mode', { mode: 'private', base_url: `${own.url}/api/v1` })).text, /private deployment at .* without an API key/)
+        await parse()
+        assert.equal(own.parses()[0].body.api_key, undefined)
 
-    await call('login', { open_browser: false })
-    await call('auth_status', { wait_seconds: 10 })
-    assert.equal((await parse()).isError, false)
-    assert.equal(backend.parses()[2].bearer, 'access-token-1')
+        await call('login', { open_browser: false })
+        await call('auth_status', { wait_seconds: 10 })
+        assert.equal((await parse()).isError, false)
+        assert.equal(backend.parses()[1].bearer, 'access-token-1')
 
-    const restarted = await connect({ SOMARK_API_KEY: KEY })
-    assert.match((await restarted.call('auth_status')).text, /^✓ Logged in to SoMark/)
+        const restarted = await connect({ SOMARK_API_KEY: KEY })
+        assert.match((await restarted.call('auth_status')).text, /^✓ Logged in to SoMark/)
+    })
 })
 
-test('use_mode auto needs the login or a key', async () => {
-    const { call } = await connect({ SOMARK_MODE: 'oxr' })
-    const refused = await call('use_mode', { mode: 'auto' })
-    assert.equal(refused.isError, true)
-    assert.match(refused.text, /login/)
-    assert.match((await call('auth_status')).text, /free SoMark tier \(oxr\)/)
+test('use_mode auto leaves the free tier and drops a key that was already set', async () => {
+    const { call } = await connect({ SOMARK_API_BASE_URL: OXR, SOMARK_API_KEY: KEY })
+    const switched = await call('use_mode', { mode: 'api' })
+    assert.equal(switched.isError, false)
+    assert.match(switched.text, /previous login was cleared/)
+    assert.match((await call('auth_status')).text, /Not logged in/)
+    assert.doesNotMatch((await call('auth_status')).text, /sk-o/)
 })
 
-test('an address outside SoMark keeps SOMARK_API_KEY only until a tier is chosen', async () => {
+test('SOMARK_API_KEY stays with SOMARK_API_BASE_URL, as in SoMark MCP 1.0', async () => {
     const outside = { SOMARK_AUTH_ORIGIN: 'https://auth.invalid', SOMARK_API_BASE_URL: `${backend.url}/api/v1`, SOMARK_API_KEY: KEY }
-    const legacy = await connect(outside)
-    assert.match((await legacy.call('auth_status')).text, /API key: sk-o\.\.\.6789/)
-    await legacy.parse()
+    const { call, parse } = await connect(outside)
+    assert.match((await call('auth_status')).text, /^✓ Ready: the private deployment at .*, set by SOMARK_API_BASE_URL, with the API key sk-o\.\.\.6789/)
+    await parse()
     assert.equal(backend.parses()[0].body.api_key, KEY)
 
-    const chosen = await connect({ ...outside, SOMARK_MODE: 'auto' })
-    const refused = await chosen.parse()
-    assert.equal(refused.isError, true)
-    assert.match(refused.text, /SOMARK_MODE=private/)
-    assert.match((await chosen.call('auth_status')).text, /^✗ Not ready/)
+    // Switching to the official API freezes that key. It is not sent again.
+    const switched = await call('use_mode', { mode: 'api' })
+    assert.equal(switched.isError, false)
+    assert.match(switched.text, /previous login was cleared/)
     assert.equal(backend.parses().length, 1)
-
-    // The private key goes only to the private tier's own address.
-    const elsewhere = await connect({ ...outside, SOMARK_MODE: 'auto', SOMARK_PRIVATE_API_KEY: PRIVATE_KEY, SOMARK_PRIVATE_BASE_URL: 'https://private.invalid/api/v1' })
-    assert.equal((await elsewhere.parse()).isError, true)
-    assert.equal(backend.parses().length, 1)
-
-    const keyed = await connect({ ...outside, SOMARK_MODE: 'auto', SOMARK_PRIVATE_API_KEY: PRIVATE_KEY, SOMARK_PRIVATE_BASE_URL: `${backend.url}/api/v1` })
-    await keyed.parse()
-    assert.equal(backend.parses()[1].body.api_key, PRIVATE_KEY)
+    assert.match((await call('auth_status')).text, /Not logged in/)
 })
 
-test('an invalid SOMARK_MODE stops the server at start', async () => {
-    await assert.rejects(connect({ SOMARK_MODE: 'free' }))
+test('the free tier of somark.ai is the free tier too', async () => {
+    const { call, parse } = await connect({ SOMARK_API_BASE_URL: 'https://free-oxr.somark.ai/api/v1', SOMARK_API_KEY: KEY, FAKE_OXR: backend.url })
+    assert.match((await call('auth_status')).text, /^✓ Ready: the free SoMark tier \(oxr\) at https:\/\/free-oxr\.somark\.ai\/api\/v1, set by SOMARK_API_BASE_URL/)
+    assert.equal((await parse()).isError, false)
+    assert.equal(backend.parses()[0].body.api_key, undefined)
+})
+
+test('a switch drops the address and the key in effect together', async () => {
+    const { call } = await connect({ FAKE_OXR: backend.url })
+    await call('set_api_key', { api_key: 'sk-set-by-user' })
+    assert.match((await call('auth_status')).text, /API key: sk-s\.\.\.user/)
+    await call('use_mode', { mode: 'oxr' })
+    // Back at the official API, the key set before the switch is gone with it.
+    const switched = await call('use_mode', { mode: 'api' })
+    assert.equal(switched.isError, false)
+    assert.match(switched.text, /previous login was cleared/)
+    assert.match((await call('auth_status')).text, /Not logged in/)
+    assert.doesNotMatch((await call('auth_status')).text, /sk-s/)
+})
+
+test('logout goes back to the MCP client configuration', async () => {
+    await withPrivateBackends(1, async (own) => {
+        const { call } = await connect({ SOMARK_API_BASE_URL: `${own.url}/api/v1`, SOMARK_API_KEY: PRIVATE_KEY, FAKE_OXR: backend.url })
+        await call('use_mode', { mode: 'oxr' })
+        const out = (await call('logout')).text
+        assert.match(out, /chosen while this server runs were dropped/)
+        assert.match(out, /SOMARK_API_KEY, SOMARK_API_BASE_URL stay ignored/)
+        assert.doesNotMatch(out, /will be used by later requests/)
+        assert.match((await call('auth_status')).text, /Not logged in/)
+        assert.doesNotMatch((await call('auth_status')).text, /pk-p/)
+    })
+})
+
+test('set_api_key next to a private deployment sends the key there, as in SoMark MCP 1.0', async () => {
+    await withPrivateBackends(1, async (own) => {
+        await (await connect()).login()
+        const { call, parse } = await connect({ SOMARK_API_BASE_URL: `${own.url}/api/v1` })
+        const set = await call('set_api_key', { api_key: PRIVATE_KEY })
+        assert.match(set.text, /for the private deployment at/)
+        assert.doesNotMatch(set.text, /revoked/)
+        assert.match((await call('auth_status')).text, /private deployment at .* with the API key pk-p\.\.\.6789/)
+        assert.equal((await parse()).isError, false)
+        assert.equal(own.parses()[0].body.api_key, PRIVATE_KEY)
+        // The official login is left alone.
+        assert.deepEqual(revokes(), [])
+    })
+})
+
+test('an invalid SOMARK_API_BASE_URL stops the server at start', async () => {
+    await assert.rejects(connect({ SOMARK_API_BASE_URL: 'ftp://somark.invalid/api/v1' }))
 })
 
 test('PDF pages are counted in plain and compressed page trees', async () => {

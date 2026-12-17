@@ -2,8 +2,8 @@
 import { startAuthorization, waitForApproval, type PendingAuthorization } from './auth/browser-auth.js'
 import { deviceLabel } from './auth/device.js'
 import { tr } from './auth/locale.js'
-import { defaultSite, resolveAuthOrigin, sameOrigin, SITE_API_BASE_URLS, siteForUrl, type Site } from './auth/sites.js'
-import { APP, configuredApiKey, configuredBaseUrl, sessions } from './credentials.js'
+import { defaultSite, isOfficialApiUrl, resolveAuthOrigin, sameOrigin, SITE_API_BASE_URLS, siteForUrl, type Site } from './auth/sites.js'
+import { APP, configuredBaseUrl, configuredPair, holdEnv, sessions } from './credentials.js'
 
 interface RunningLogin {
     site: Site
@@ -26,17 +26,21 @@ export function loginOutcome(): string | undefined {
 
 /** Start a login, or return the one already waiting for approval. */
 export async function beginLogin(region: Site | undefined, label: string | undefined): Promise<{ pending: PendingAuthorization; isNew: boolean }> {
+    // Only an official address says which site to log in to. Over a private deployment or the free tier,
+    // the login switches to the official API until a restart, the way a tier chosen with use_mode does.
+    const existing = await sessions.load()
     const configured = configuredBaseUrl()
-    const wanted = region ?? (configured ? siteForUrl(configured) : defaultSite())
-    // A session for one site is useless while SOMARK_API_BASE_URL sends every request to another.
-    if (configured && !process.env.SOMARK_AUTH_ORIGIN && !sameOrigin(configured, SITE_API_BASE_URLS[wanted])) {
-        throw new Error(
-            `SOMARK_API_BASE_URL is set to ${configured}, so a login to ${SITE_API_BASE_URLS[wanted]} would not be used. ` +
-                'Remove SOMARK_API_BASE_URL from the MCP client configuration, or change it to that address, and restart the server.',
-        )
-    }
+    const official = configured && isOfficialApiUrl(configured) ? configured : undefined
+    const wanted = region ?? (official ? siteForUrl(official) : defaultSite())
     const origin = resolveAuthOrigin(wanted)
     const site = siteForUrl(origin)
+    // Switching site drops the previous login. An environment address for the other site is frozen, not a reason to refuse.
+    if (existing && existing.site !== site) {
+        holdEnv()
+        await sessions.logout()
+    } else if (official && !sameOrigin(official, SITE_API_BASE_URLS[wanted])) {
+        holdEnv()
+    }
 
     if (running && running.site === site && running.pending.expiresAt > Date.now()) {
         return { pending: running.pending, isNew: false }
@@ -71,7 +75,7 @@ async function finish(login: RunningLogin): Promise<void> {
     try {
         const draft = await waitForApproval(login.pending, { signal: login.abort.signal })
         // Dates any API key already here to before this login, so that the login counts as the newer configuration.
-        configuredApiKey()
+        configuredPair()
         const { previousRevoked } = await sessions.complete(draft, login.site)
         if (!previousRevoked) {
             outcome = tr(

@@ -1,51 +1,29 @@
 /**
- * Where requests go, like `somark use` in the SoMark CLI:
- * - auto: the official API, with the login or SOMARK_API_KEY. The default.
- * - oxr: the free tier. No credential; at most 10 MB and 20 pages per file.
- * - private: a private deployment, with the key in SOMARK_PRIVATE_API_KEY if it needs one.
- * The login and the official key never go to the free tier or a private deployment, with one exception
- * that keeps old setups working: see route().
+ * Where requests go, like `somark use` in the SoMark CLI. There is one address and one key (credentials.ts),
+ * and the address decides the tier:
+ * - none, or an official SoMark address: auto, the official API with the login or the key;
+ * - the free tier's address: oxr, no credential, at most 10 MB and 20 pages per file;
+ * - any other address: private, a private deployment, with the key when there is one.
+ * The login never goes to oxr or a private deployment.
  */
 import * as fs from 'fs';
 import * as path from 'path';
 import { constants, inflateSync } from 'zlib';
 import { isOfficialApiUrl, parseUrl, sameOrigin } from './auth/sites.js';
-export const OXR_BASE_URL = 'https://free-oxr.somark.cn/api/v1';
+/** The free tier of each site: somark.ai serves it outside mainland China. */
+export const OXR_BASE_URLS = {
+    cn: 'https://free-oxr.somark.cn/api/v1',
+    ai: 'https://free-oxr.somark.ai/api/v1',
+};
 export const OXR_MAX_BYTES = 10 * 1024 * 1024;
 export const OXR_MAX_PAGES = 20;
 export const OXR_EXTENSIONS = ['.pdf', '.png', '.jpg', '.jpeg', '.bmp', '.tif', '.tiff', '.webp'];
 export const OXR_LIMITS = 'up to 10 MB and 20 pages per file; PDF, PNG, JPG, JPEG, BMP, TIF, TIFF and WebP only';
-/** Set by the use_mode tool. Gone when this process exits. */
-let chosen;
-export function parseTier(value) {
-    const tier = value.trim().toLowerCase();
-    if (tier === 'api')
-        return 'auto';
-    return tier === 'auto' || tier === 'oxr' || tier === 'private' ? tier : undefined;
-}
-/** SOMARK_MODE, validated. Undefined when it is not set. */
-export function configuredTier() {
-    const raw = (process.env.SOMARK_MODE ?? '').trim();
-    if (!raw)
-        return undefined;
-    const tier = parseTier(raw);
-    if (!tier) {
-        throw new Error(`Invalid SOMARK_MODE: "${raw}". Use auto, oxr or private.`);
-    }
-    return tier;
-}
-export function chooseTier(tier, privateUrl) {
-    chosen = { tier, privateUrl: privateUrl?.trim().replace(/\/+$/, '') || undefined };
-}
-/** The tier in effect, and what set it. */
-export function activeTier() {
-    if (chosen)
-        return { tier: chosen.tier, source: 'use_mode' };
-    const configured = configuredTier();
-    return configured ? { tier: configured, source: 'SOMARK_MODE' } : { tier: 'auto', source: 'default' };
+export function stripSlashes(value) {
+    return value.trim().replace(/\/+$/, '');
 }
 export function isOxrUrl(value) {
-    return value.trim().replace(/\/+$/, '') === OXR_BASE_URL;
+    return Object.values(OXR_BASE_URLS).includes(stripSlashes(value));
 }
 /** Why this address cannot be a private deployment. Undefined when it can. */
 export function privateUrlProblem(value) {
@@ -54,64 +32,35 @@ export function privateUrlProblem(value) {
         return `A private deployment address must start with http:// or https://: ${value}`;
     }
     if (isOfficialApiUrl(`https://${url.hostname}`) || isOxrUrl(value)) {
-        return `${value} is an official SoMark address, not a private deployment. Use auto for the official API, oxr for the free tier.`;
+        return `${value} is an official SoMark address, not a private deployment. Use api for the official API, oxr for the free tier.`;
     }
     return undefined;
 }
-/** The address chosen with use_mode, else SOMARK_PRIVATE_BASE_URL. */
-export function privateBaseUrl() {
-    const value = chosen?.privateUrl || (process.env.SOMARK_PRIVATE_BASE_URL ?? '').trim();
-    return value ? value.replace(/\/+$/, '') : undefined;
-}
-/** Only from the environment: a key is never written anywhere. */
-export function privateApiKey() {
-    return (process.env.SOMARK_PRIVATE_API_KEY ?? '').trim() || undefined;
-}
-/**
- * The tier of the next request. On auto, SOMARK_API_BASE_URL can decide by itself:
- * - the free tier's address is oxr;
- * - an address outside SoMark is a private deployment when it is the private tier's own address and
- *   SOMARK_PRIVATE_API_KEY is set: that key goes only to that address;
- * - otherwise, until a tier is chosen, it works as before the tiers: SOMARK_API_KEY goes there, the login
- *   does not. Once a tier is chosen, neither goes there.
- * A private deployment without a key has to be chosen: SOMARK_MODE=private or use_mode.
- */
-export function route({ configuredBaseUrl, session }) {
-    const { tier, source } = activeTier();
-    if (tier === 'oxr')
-        return { tier, baseUrl: OXR_BASE_URL };
-    if (tier === 'private') {
-        const url = privateBaseUrl();
-        if (!url) {
-            return {
-                tier,
-                problem: 'The private tier is chosen, but it has no address. Set SOMARK_PRIVATE_BASE_URL in the MCP client configuration, ' +
-                    "or call use_mode with mode 'private' and the address the user gives.",
-            };
-        }
-        const problem = privateUrlProblem(url);
-        return problem ? { tier, problem } : { tier, baseUrl: url, key: privateApiKey() };
-    }
-    const target = configuredBaseUrl;
-    if (!target)
-        return { tier: 'auto' };
-    if (isOxrUrl(target))
-        return { tier: 'oxr', baseUrl: OXR_BASE_URL };
+/** An address of the official API: a SoMark host, the one the login is for, or SOMARK_AUTH_ORIGIN's (a test deployment). */
+export function isOfficialTarget(url, session) {
     const authOrigin = (process.env.SOMARK_AUTH_ORIGIN ?? '').trim();
-    const official = isOfficialApiUrl(target) || sameOrigin(target, session?.baseUrl) || (!!authOrigin && sameOrigin(target, authOrigin));
-    if (official)
-        return { tier: 'auto' };
-    const own = privateBaseUrl();
-    const key = own && sameOrigin(target, own) ? privateApiKey() : undefined;
-    if (key)
-        return { tier: 'private', baseUrl: target, key };
-    if (source === 'default')
-        return { tier: 'auto' };
-    return {
-        tier: 'private',
-        problem: `SOMARK_API_BASE_URL (${target}) is not an official SoMark address, so neither the login nor SOMARK_API_KEY is sent there. ` +
-            'For a private deployment set SOMARK_MODE=private and SOMARK_PRIVATE_BASE_URL, with SOMARK_PRIVATE_API_KEY if it needs a key.',
-    };
+    return isOfficialApiUrl(url) || sameOrigin(url, session?.baseUrl) || (!!authOrigin && sameOrigin(url, authOrigin));
+}
+/** The tier an address stands for. No address is the official API. */
+export function tierOf(url, session) {
+    if (!url)
+        return 'auto';
+    if (isOxrUrl(url))
+        return 'oxr';
+    return isOfficialTarget(url, session) ? 'auto' : 'private';
+}
+/** The tier of the next request, and for a private deployment its address and key. */
+export function route({ baseUrl, key, session }) {
+    const url = baseUrl ? stripSlashes(baseUrl) || undefined : undefined;
+    const tier = tierOf(url, session);
+    if (!url || tier === 'auto') {
+        return { tier: 'auto', baseUrl: url };
+    }
+    if (tier === 'oxr') {
+        return { tier, baseUrl: url };
+    }
+    const problem = privateUrlProblem(url);
+    return problem ? { tier, problem } : { tier, baseUrl: url, key };
 }
 /** Why the free tier does not take this file, or undefined when it does. The tier would not parse all of it. */
 export function oxrRefusal(filePath) {
