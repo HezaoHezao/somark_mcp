@@ -1,6 +1,6 @@
 {
   "name": "somark-mcp",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "MCP server for SoMark document parsing API - converts PDF and images to Markdown/JSON",
   "main": "build/index.js",
   "type": "module",
@@ -10,6 +10,7 @@
   "scripts": {
     "build": "tsc && chmod 755 build/index.js",
     "test": "node test/test-mcp.js",
+    "test:auth": "node --test test/auth.test.js",
     "test:api": "node test/debug-test.js"
   },
   "files": [
@@ -38,6 +39,8 @@
   "packageManager": "pnpm@10.28.2",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.26.0",
+    "@napi-rs/keyring": "^2.1.2",
+    "open": "^10.2.0",
     "zod": "^3.25.76"
   },
   "devDependencies": {

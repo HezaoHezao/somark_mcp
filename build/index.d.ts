@@ -4,9 +4,8 @@
  *
  * This MCP server provides document parsing tools using SoMark API.
  * It supports PDF and image files, converting them to markdown or JSON format.
- * Before using, please obtain an API key from https://somark.cn (mainland China, default)
- * or https://somark.ai (outside mainland China, including Taiwan, China; Hong Kong, China; Macau, China).
- * Set SOMARK_API_BASE_URL to switch between regions (e.g., https://somark.ai/api/v1).
+ * The user logs in through the browser (tool: login). An API key in SOMARK_API_KEY works too.
+ * Set SOMARK_API_BASE_URL to pin the region (https://somark.cn/api/v1 or https://somark.ai/api/v1).
  */
 export {};
 //# sourceMappingURL=index.d.ts.map
